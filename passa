@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# key store is outside of secret root
+: ${PASSA_STORE_ROOT:=${XDG_DATA_HOME:-$HOME/.local/share}/passa}
+: ${PASSA_STORE_KEYS:=$PASSA_STORE_ROOT/keys}
+
+# TODO: $(git rev-parse --show-toplevel)
+PASSA_STORE=$PWD
+help() { cat <<HERE 
+passa - multi-recipient password manager with age
+A simple wrapper for two commands
+  age -e -a "\${pubkeys[@]}" > \$encdir/enc     # encrypt
+  cat \$enc | age -d -i \${key_matching_acl[0]} # decrypt
+
+USAGE:
+ $0 [get|enc|key|echo|miss|import]
+
+  echo                             - echo a password on a pipe (for 'enc')
+  key                              - create a new key in PASSA_STORE_KEYS
+  get \$secret_name                 - decrypt a key using any avaliable key
+  enc \$secret_name [recipient ...] - encrypt a key for all provided recipients
+                                     if no recipient, will use 'default'
+                                     use '-f' to force make any missing key after '-f'
+      $0 echo | $0 enc
+      echo pass | $0 enc -f group1 group2
+   
+ import \$keyfile                   - move \$keyfile into PASSA_STORE_KEYS
+ miss                              - show acl and PASSA_STORE_KEYS missing/overlap
+ pub                               - show key name:pubkey pairs
+
+
+Globals:
+  PASSA_STORE      - top level store location. contains folders like 
+                     \$secret_name/{enc,acl}.
+                     currently '$PASSA_STORE'
+  PASSA_STORE_KEYS - alternate location for age keys
+                     currently '$PASSA_STORE_KEYS'
+
+Outputs: two files per secret folder
+  secret_name/
+  |-- acl  # key names (recipients that can decode). 1 per line
+  \`-- enc  # age PEM encoded secret
+
+HERE
+exit; }
+err() { ret=$1; shift; echo "ERROR: $@" >&2; exit $ret; }
+pubkey(){ grep -Po '(?<=public key: )age.*' $@; }
+match_acl_key() { comm -12 <(ls $PASSA_STORE_KEYS | sort) <(sort $1); }
+get(){
+  # default to using store but can use an existing file if store doesn't exist
+  key_name=${1:?key name or directory}
+  cred=$PASSA_STORE/creds/$key_name/
+  [[ -d "$1" && ! -d "$cred" ]] && cred=$1 && key_name=$(basename "$cred")
+  enc=$cred/enc
+  acl=$cred/acl
+
+  ! [ -d "$cred" ] &&
+     err 1 "no dir like $cred. consider '$0 enc $1' or check PASSA_STORE global variable."
+
+  ! [ -r "$enc" -a -r "$acl" ] &&
+     err 2 "missing $enc or $acl. but have folder. something broke? rmdir and rerun '$0 enc $1'?"
+
+   ! [ -d "$PASSA_STORE_KEYS" ] &&
+      err 3 "missing PASSA_STORE_KEYS directory '$PASSA_STORE_KEYS'. need keys to get creds"
+
+   # do any of the keys allowed by acl exist in the key store?
+   mapfile -t usable_keys < <(match_acl_key "$acl")
+   echo "# keys ${usable_keys[@]}" >&2
+   [ ${#usable_keys[@]} -eq 0 ] &&
+     err 4 "$key_name requires keys: $(paste -sd, "$acl") but none are in $PASSA_STORE_KEYS"
+
+   cat $enc | age -d -i $PASSA_STORE_KEYS/${usable_keys[0]}
+}
+key(){
+   key_name=${1:?name for key; -l to list}
+   [ "$key_name" == "-l" ] && ls $PASSA_STORE_KEYS && return 0
+
+   outkey=$PASSA_STORE_KEYS/$key_name
+   test -r "$outkey" && echo "key '$key_name' exists already as $_" && return 1
+   mkdir -p "$PASSA_STORE_KEYS" 
+   age-keygen -o $outkey
+}
+enc(){
+  tty >/dev/null  && err 1 "need to pipe to $0; $0 echo | $0 enc $@"
+  sec_name=${1:?must specify secret name}; shift
+  pubkeys=(); acls=()
+  FORCE=0
+  if [ $# -eq 0 ]; then
+     ! test -s $PASSA_STORE_KEYS/default &&
+        err 2 "no recipient specified and default ('$_') doesn't exist. '$0 key default' first"
+     pubkeys=(-r "$(pubkey $PASSA_STORE_KEYS/default)")
+     acls=(default)
+  fi
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -f) FORCE=1;;
+       *)
+          this_key=$PASSA_STORE_KEYS/$1
+          [[ ! -r "$this_key" && $FORCE -eq 1 ]] && $0 key "$1"
+          ! [ -r "$this_key" ] &&
+            err "recipient key '$1' does not exist. use '-f', '$0 key $1', or get from"
+          pubkeys+=(-r "$(pubkey $this_key)")
+          acls+=("$1")
+          ;;
+    esac
+    shift
+  done
+
+  encdir=$PASSA_STORE/$sec_name/
+  mkdir -p $encdir
+  age -e -a "${pubkeys[@]}" > $encdir/enc
+  printf "%s\n" "${acls[@]}" > $encdir/acl
+}
+miss() { echo -e "aclonly\tkeyonly\tboth(good)"; comm <(sort -u "$PASSA_STORE"/*/acl) <(ls "$PASSA_STORE_KEYS"); }
+import(){ mv -i "${1:?requires input age credential to move}" "$PASSA_STORE_KEYS/"; }
+secret_echo() { read -p 'secret (text/cursor hidden):' -s; echo $REPLY; }
+# should reuse pubkey() but xargs can't see function (even if exported)
+pub() { comm -12 <(sort -u "$PASSA_STORE"/*/acl) <(ls "$PASSA_STORE_KEYS") | (cd $PASSA_STORE_KEYS; 
+  xargs -r grep -HPo '(?<=public key: )age.*';); }
+export -f get enc key secret_echo help miss import pub
+
+## parse initial args and run
+cmd=${1:-help}; shift||:
+case $cmd in
+  get|enc|key|miss|import|pub) : ;;
+  echo) cmd=secret_echo;;
+  help|*) cmd=help;;
+esac
+$cmd "$@"

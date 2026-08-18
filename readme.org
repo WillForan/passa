@@ -1,0 +1,61 @@
+* Passa
+~passa~ stores secrets encrypted with ~age~ with potentially more than one "recipient".
+
+Similar to ~pass~ but using ~age~ for a multiplayer password store.
+
+A team (or world) has access to the full encrypted store.
+But individuals can only decrypt for their group(s): the subset of secrets for which they have at least one of the private keys tied to a secret.
+
+Private keys should be sent out-of-band (scp, magic-wormhole, ~age -e -a -p~ + email). Individuals can make use of age private keys like ~passa import Downloads/new_group~
+
+
+#+begin_example
+ secret_name/
+  |-- acl  # key names (recipients that can decode). 1 per line
+  `-- enc  # age PEM encoded secret
+#+end_example
+
+
+
+** help
+#+begin_src bash :results verbatim
+./passa help
+#+end_src
+
+#+RESULTS:
+#+begin_example
+passa - multi-recipient password manager with age
+A simple wrapper for two commands
+  age -e -a "${pubkeys[@]}" > $encdir/enc     # encrypt
+  cat $enc | age -d -i ${key_matching_acl[0]} # decrypt
+
+USAGE:
+ ./passa [get|enc|key|echo|miss|import]
+
+  echo                             - echo a password on a pipe (for 'enc')
+  key                              - create a new key in PASSA_STORE_KEYS
+  get $secret_name                 - decrypt a key using any avaliable key
+  enc $secret_name [recipient ...] - encrypt a key for all provided recipients
+                                     if no recipient, will use 'default'
+                                     use '-f' to force make any missing key after '-f'
+      ./passa echo | ./passa enc
+      echo pass | ./passa enc -f group1 group2
+
+ import $keyfile                   - move $keyfile into PASSA_STORE_KEYS
+ miss                              - show acl and PASSA_STORE_KEYS missing/overlap
+ pub                               - show key name:pubkey pairs
+
+
+Globals:
+  PASSA_STORE      - top level store location. contains folders like
+                     $secret_name/{enc,acl}.
+                     currently '/home/foranw/src/work/utils/passa'
+  PASSA_STORE_KEYS - alternate location for age keys
+                     currently '/home/foranw/.local/share/passa/keys'
+
+Outputs: two files per secret folder
+  secret_name/
+  |-- acl  # key names (recipients that can decode). 1 per line
+  `-- enc  # age PEM encoded secret
+
+#+end_example
